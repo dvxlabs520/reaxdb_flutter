@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_flutter/reaxdb_flutter.dart';
 
+import 'theme.dart';
+
 /// Name of the example database.
 const String databaseName = 'notes';
 
@@ -28,11 +30,9 @@ class NotesApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'ReaxDB notes',
-      theme: ThemeData(colorSchemeSeed: const Color(0xFF2F5D50)),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF2F5D50),
-        brightness: Brightness.dark,
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: notesTheme(Brightness.light),
+      darkTheme: notesTheme(Brightness.dark),
       home: NotesPage(openDatabase: openDatabase),
     );
   }
@@ -55,6 +55,7 @@ class _NotesPageState extends State<NotesPage> {
   Object? _openError;
   NoteFilter _filter = NoteFilter.all;
   Stream<List<Map<String, dynamic>>>? _notes;
+  Stream<List<Map<String, dynamic>>>? _pending;
 
   @override
   void initState() {
@@ -79,6 +80,7 @@ class _NotesPageState extends State<NotesPage> {
       setState(() {
         _db = db;
         _notes = _watch(db, _filter);
+        _pending = _watch(db, NoteFilter.open);
       });
     } catch (error) {
       if (mounted) setState(() => _openError = error);
@@ -136,8 +138,15 @@ class _NotesPageState extends State<NotesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Notes')),
-      body: SafeArea(child: _body(context)),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: _body(context),
+          ),
+        ),
+      ),
     );
   }
 
@@ -154,19 +163,21 @@ class _NotesPageState extends State<NotesPage> {
       return const Center(child: CircularProgressIndicator());
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+          child: _header(context),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
           child: Row(
             children: <Widget>[
               Expanded(
                 child: TextField(
                   key: const Key('note-input'),
                   controller: _input,
-                  decoration: const InputDecoration(
-                    hintText: 'Write a note',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(hintText: 'Write a note'),
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _add(),
                 ),
@@ -175,6 +186,7 @@ class _NotesPageState extends State<NotesPage> {
               IconButton.filled(
                 key: const Key('add-note'),
                 tooltip: 'Add note',
+                style: IconButton.styleFrom(fixedSize: const Size(56, 56)),
                 onPressed: _add,
                 icon: const Icon(Icons.add),
               ),
@@ -208,20 +220,48 @@ class _NotesPageState extends State<NotesPage> {
                 return const Center(child: Text('No notes here yet.'));
               }
               return ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                 itemCount: notes.length,
                 itemBuilder: (context, index) => _tile(notes[index]),
               );
             },
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: Text(
             kIsWeb
                 ? 'Stored in this browser.'
                 : 'Stored encrypted in the app support folder. '
                       'The key lives in the Keychain or Keystore.',
-            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The title and how much is left, which a query keeps up to date.
+  Widget _header(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: <Widget>[
+        Expanded(child: Text('Notes', style: theme.textTheme.headlineLarge)),
+        StreamBuilder<List<Map<String, dynamic>>>(
+          stream: _pending,
+          builder: (context, snapshot) => Text(
+            switch (snapshot.data?.length) {
+              null => '',
+              0 => 'Nothing left to do',
+              final int left => '$left left to do',
+            },
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],
@@ -229,26 +269,36 @@ class _NotesPageState extends State<NotesPage> {
   }
 
   Widget _tile(Map<String, dynamic> note) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final bool done = note['done'] as bool;
-    return Dismissible(
+    return Padding(
       key: ValueKey<String>(note['id'] as String),
-      direction: DismissDirection.endToStart,
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 24),
-        color: Theme.of(context).colorScheme.errorContainer,
-        child: const Icon(Icons.delete_outline),
-      ),
-      onDismissed: (_) => _delete(note),
-      child: CheckboxListTile(
-        value: done,
-        onChanged: (_) => _toggle(note),
-        controlAffinity: ListTileControlAffinity.leading,
-        title: Text(
-          note['text'] as String,
-          style: done
-              ? const TextStyle(decoration: TextDecoration.lineThrough)
-              : null,
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        child: Dismissible(
+          key: ValueKey<String>('swipe ${note['id']}'),
+          direction: DismissDirection.endToStart,
+          background: Container(
+            alignment: Alignment.centerRight,
+            padding: const EdgeInsets.only(right: 24),
+            color: scheme.errorContainer,
+            child: Icon(Icons.delete_outline, color: scheme.onErrorContainer),
+          ),
+          onDismissed: (_) => _delete(note),
+          child: CheckboxListTile(
+            value: done,
+            onChanged: (_) => _toggle(note),
+            controlAffinity: ListTileControlAffinity.leading,
+            title: Text(
+              note['text'] as String,
+              style: done
+                  ? TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      decoration: TextDecoration.lineThrough,
+                    )
+                  : null,
+            ),
+          ),
         ),
       ),
     );

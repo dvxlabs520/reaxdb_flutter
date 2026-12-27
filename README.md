@@ -285,7 +285,12 @@ previous one (unless you pass `distinct: false`).
 ## Example
 
 The [example](example) folder has a small notes app: an encrypted database,
-a list that updates itself, filters, and swipe to delete.
+a list and a counter that update themselves, filters, and swipe to delete.
+
+<p>
+  <img src="doc/screenshots/notes_light.png" width="240" alt="The notes app">
+  <img src="doc/screenshots/notes_dark.png" width="240" alt="The notes app in dark mode">
+</p>
 
 ## Working on this package
 
