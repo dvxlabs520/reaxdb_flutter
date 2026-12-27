@@ -584,6 +584,20 @@ void main() {
       await db.close();
     });
 
+    // On Windows the engine writes these names in lower case.
+    test('deleteDatabase finds it whatever the case', () async {
+      final ReaxDB db = await ReaxFlutter.open('Vault');
+      await db.put('k', 1);
+      await db.close();
+      final String path = await ReaxFlutter.pathFor('Vault');
+      final int now = DateTime.now().microsecondsSinceEpoch;
+      await Directory(path).rename('${p.canonicalize(path)}.replaced-$now');
+      await ReaxFlutter.deleteDatabase('Vault');
+      final ReaxDB again = await ReaxFlutter.open('Vault');
+      expect(await again.exists('k'), isFalse);
+      await again.close();
+    });
+
     test('deleteDatabase keeps other databases', () async {
       final ReaxDB other = await ReaxFlutter.open('vault.replaced-2');
       await other.put('k', 1);

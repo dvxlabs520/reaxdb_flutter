@@ -29,8 +29,10 @@ Future<void> deleteData(String path) async {
   if (await directory.parent.exists()) {
     final RegExp copy = RegExp(
       '^${RegExp.escape(p.basename(path))}'
-      r'\.((importing|replaced)-\d{11,}|rekey-\d{11,}\.rxdb|'
+      r'\.((importing|replaced)-\d{9,}|rekey-\d{9,}\.rxdb|'
       r'reaxdb-migrating)$',
+      // Windows writes some of them in lower case.
+      caseSensitive: !Platform.isWindows,
     );
     await for (final FileSystemEntity entity in directory.parent.list()) {
       if (copy.hasMatch(p.basename(entity.path))) {
