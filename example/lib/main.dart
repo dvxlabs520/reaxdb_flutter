@@ -123,22 +123,43 @@ class _NotesPageState extends State<NotesPage> {
     _input.clear();
     final int now = DateTime.now().microsecondsSinceEpoch;
     final String id = '$now';
-    await db.put('notes:$id', <String, dynamic>{
-      'id': id,
-      'text': text,
-      'done': false,
-      'createdAt': now,
-    });
+    try {
+      await db.put('notes:$id', <String, dynamic>{
+        'id': id,
+        'text': text,
+        'done': false,
+        'createdAt': now,
+      });
+    } on ReaxDbException catch (error) {
+      if (!mounted) return;
+      if (_input.text.isEmpty) _input.text = text;
+      _say('The note was not saved. ${error.message}');
+    }
   }
 
-  Future<void> _toggle(Map<String, dynamic> note) => _db!.put(
-    'notes:${note['id']}',
-    <String, dynamic>{...note, 'done': !(note['done'] as bool)},
-  );
+  void _say(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
-  Future<void> _delete(Map<String, dynamic> note) {
+  Future<void> _toggle(Map<String, dynamic> note) async {
+    try {
+      await _db!.put('notes:${note['id']}', <String, dynamic>{
+        ...note,
+        'done': !(note['done'] as bool),
+      });
+    } on ReaxDbException catch (error) {
+      if (mounted) _say('The note was not changed. ${error.message}');
+    }
+  }
+
+  Future<void> _delete(Map<String, dynamic> note) async {
     setState(() => _deleted.add(note['id']));
-    return _db!.delete('notes:${note['id']}');
+    try {
+      await _db!.delete('notes:${note['id']}');
+    } on ReaxDbException catch (error) {
+      if (!mounted) return;
+      setState(() => _deleted.remove(note['id']));
+      _say('The note was not deleted. ${error.message}');
+    }
   }
 
   @override
