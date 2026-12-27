@@ -250,6 +250,36 @@ void main() {
     });
   });
 
+  testWidgets('what cannot be saved or deleted is said, and nothing is lost', (
+    WidgetTester tester,
+  ) async {
+    screen(tester, const Size(390, 844));
+    await withNotes(tester, <String>['keep me'], (ReaxDB db) async {
+      // Every write fails from here on.
+      bool closed = false;
+      await tester.runAsync(() async {
+        unawaited(db.close().then((_) => closed = true));
+      });
+      await settle(tester, () => closed);
+
+      Future<void> says(String text) =>
+          settle(tester, () => find.textContaining(text).evaluate().isNotEmpty);
+      await tester.tap(find.byTooltip('Delete note'));
+      await says('was not deleted');
+      expect(shows('keep me'), isTrue);
+
+      ScaffoldMessenger.of(tester.element(find.byType(TextField)))
+          .clearSnackBars();
+      await tester.enterText(find.byKey(const Key('note-input')), 'my note');
+      await tester.tap(find.byKey(const Key('add-note')));
+      await says('was not saved');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'my note',
+      );
+    });
+  });
+
   testWidgets('shows an error when the database cannot open', (
     WidgetTester tester,
   ) async {
