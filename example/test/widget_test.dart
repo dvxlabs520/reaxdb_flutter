@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -34,11 +35,37 @@ bool empty() => find.text('No notes here yet.').evaluate().isNotEmpty;
 
 /// Whether [text] is in the note list (not in the text field).
 bool shows(String text) => find
-    .descendant(of: find.byType(Scrollable), matching: find.text(text))
+    .descendant(of: find.byType(CheckboxListTile), matching: find.text(text))
     .evaluate()
     .isNotEmpty;
 
+/// Loads the fonts of the app. The one tests have by default is a row of
+/// squares, much wider than any real text.
+Future<void> loadFonts() async {
+  // Next to the Dart SDK that runs this, in the Flutter one.
+  String folder = File(Platform.resolvedExecutable).parent.path;
+  while (!Directory('$folder/bin/cache/artifacts/material_fonts')
+      .existsSync()) {
+    final String parent = Directory(folder).parent.path;
+    if (parent == folder) throw StateError('Flutter fonts not found');
+    folder = parent;
+  }
+  folder = '$folder/bin/cache/artifacts/material_fonts';
+  Future<ByteData> read(String path) async =>
+      ByteData.sublistView(await File(path).readAsBytes());
+  await (FontLoader('Roboto')
+        ..addFont(read('$folder/Roboto-Regular.ttf'))
+        ..addFont(read('$folder/Roboto-Medium.ttf'))
+        ..addFont(read('$folder/Roboto-Bold.ttf')))
+      .load();
+  await (FontLoader(
+    'MaterialIcons',
+  )..addFont(read('$folder/MaterialIcons-Regular.otf'))).load();
+}
+
 void main() {
+  setUpAll(loadFonts);
+
   late Directory root;
 
   setUp(() async {
@@ -48,7 +75,12 @@ void main() {
   });
 
   tearDown(() async {
-    await ReaxDB.closeAll();
+    // After a failure the app may still be closing its database, which waits
+    // for frames that do not come any more.
+    await ReaxDB.closeAll().timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {},
+    );
     await root.delete(recursive: true);
   });
 
@@ -118,6 +150,104 @@ void main() {
       unawaited(db.close().then((_) => closed = true));
     });
     await settle(tester, () => closed);
+  });
+
+  /// Opens the app with [notes], runs [body] and closes the database.
+  Future<void> withNotes(
+    WidgetTester tester,
+    List<String> notes,
+    Future<void> Function(ReaxDB db) body,
+  ) async {
+    final ReaxDB db = (await tester.runAsync(() async {
+      final ReaxDB db = await ReaxFlutter.open(databaseName, encrypted: true);
+      await db.putBatch(<String, Object?>{
+        for (final (int i, String text) in notes.indexed)
+          'notes:$i': <String, dynamic>{
+            'id': '$i',
+            'text': text,
+            'done': false,
+            'createdAt': i,
+          },
+      });
+      return db;
+    }))!;
+    await tester.pumpWidget(NotesApp(openDatabase: () async => db));
+    await settle(tester, () => notes.isEmpty ? empty() : shows(notes.last));
+    await body(db);
+    bool closed = false;
+    await tester.runAsync(() async {
+      unawaited(db.close().then((_) => closed = true));
+    });
+    await settle(tester, () => closed);
+    expect(tester.takeException(), isNull);
+  }
+
+  void screen(WidgetTester tester, Size size, {double textScale = 1}) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  }
+
+  for (final double textScale in <double>[1, 2]) {
+    testWidgets('fits a small phone with the keyboard, text x $textScale', (
+      WidgetTester tester,
+    ) async {
+      screen(tester, const Size(320, 568), textScale: textScale);
+      await withNotes(tester, <String>['Buy milk'], (ReaxDB db) async {
+        final double oneLine = tester.getSize(find.text('Notes')).height;
+        expect(oneLine, lessThan(32 * 1.6 * textScale));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      });
+    });
+  }
+
+  testWidgets('a double tap adds one note, and leaving while adding is fine', (
+    WidgetTester tester,
+  ) async {
+    await withNotes(tester, <String>[], (ReaxDB db) async {
+      await tester.enterText(find.byKey(const Key('note-input')), 'Buy milk');
+      await tester.tap(find.byKey(const Key('add-note')));
+      await tester.tap(find.byKey(const Key('add-note')));
+      await settle(tester, () => shows('Buy milk'));
+      expect(find.byType(CheckboxListTile), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('note-input')), 'Leaving');
+      await tester.tap(find.byKey(const Key('add-note')));
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('a note is deleted with a swipe or its button, whatever is '
+      'rebuilt meanwhile', (WidgetTester tester) async {
+    screen(tester, const Size(390, 844));
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    await withNotes(tester, <String>['one', 'two', 'three'], (ReaxDB db) async {
+      await tester.drag(find.text('two'), const Offset(-600, 0));
+      for (int i = 0; i < 60; i++) {
+        tester.platformDispatcher.platformBrightnessTestValue = i.isEven
+            ? Brightness.dark
+            : Brightness.light;
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(tester.takeException(), isNull);
+      expect(shows('two'), isFalse);
+      await tester.tap(find.byTooltip('Delete note').first);
+      await settle(tester, () => !shows('three'));
+      expect(shows('one'), isTrue);
+      int? left;
+      unawaited(
+        Future.doWhile(() async {
+          left = await db.query('notes').count();
+          return left != 1;
+        }),
+      );
+      await settle(tester, () => left == 1);
+    });
   });
 
   testWidgets('shows an error when the database cannot open', (

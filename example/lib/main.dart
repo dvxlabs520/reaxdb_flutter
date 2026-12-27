@@ -57,6 +57,9 @@ class _NotesPageState extends State<NotesPage> {
   Stream<List<Map<String, dynamic>>>? _notes;
   Stream<List<Map<String, dynamic>>>? _pending;
 
+  /// Notes just deleted, which the list still has until the query sees it.
+  final Set<Object?> _deleted = <Object?>{};
+
   @override
   void initState() {
     super.initState();
@@ -116,6 +119,8 @@ class _NotesPageState extends State<NotesPage> {
     final String text = _input.text.trim();
     final ReaxDB? db = _db;
     if (text.isEmpty || db == null) return;
+    // Before saving, so that a second tap does not save it again.
+    _input.clear();
     final int now = DateTime.now().microsecondsSinceEpoch;
     final String id = '$now';
     await db.put('notes:$id', <String, dynamic>{
@@ -124,7 +129,6 @@ class _NotesPageState extends State<NotesPage> {
       'done': false,
       'createdAt': now,
     });
-    _input.clear();
   }
 
   Future<void> _toggle(Map<String, dynamic> note) => _db!.put(
@@ -132,8 +136,10 @@ class _NotesPageState extends State<NotesPage> {
     <String, dynamic>{...note, 'done': !(note['done'] as bool)},
   );
 
-  Future<void> _delete(Map<String, dynamic> note) =>
-      _db!.delete('notes:${note['id']}');
+  Future<void> _delete(Map<String, dynamic> note) {
+    setState(() => _deleted.add(note['id']));
+    return _db!.delete('notes:${note['id']}');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -162,80 +168,93 @@ class _NotesPageState extends State<NotesPage> {
     if (_db == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-          child: _header(context),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: const Key('note-input'),
-                  controller: _input,
-                  decoration: const InputDecoration(hintText: 'Write a note'),
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _add(),
-                ),
+    // One scroll view for the whole page, so that it also fits on a small
+    // phone, with large text and with the keyboard open.
+    return CustomScrollView(
+      slivers: <Widget>[
+        SliverList.list(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+              child: _header(context),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      key: const Key('note-input'),
+                      controller: _input,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a note',
+                      ),
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _add(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    key: const Key('add-note'),
+                    tooltip: 'Add note',
+                    style: IconButton.styleFrom(fixedSize: const Size(56, 56)),
+                    onPressed: _add,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                key: const Key('add-note'),
-                tooltip: 'Add note',
-                style: IconButton.styleFrom(fixedSize: const Size(56, 56)),
-                onPressed: _add,
-                icon: const Icon(Icons.add),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: SegmentedButton<NoteFilter>(
+                segments: const <ButtonSegment<NoteFilter>>[
+                  ButtonSegment(value: NoteFilter.all, label: Text('All')),
+                  ButtonSegment(value: NoteFilter.open, label: Text('Open')),
+                  ButtonSegment(value: NoteFilter.done, label: Text('Done')),
+                ],
+                selected: <NoteFilter>{_filter},
+                onSelectionChanged: (Set<NoteFilter> s) => _setFilter(s.single),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SegmentedButton<NoteFilter>(
-            segments: const <ButtonSegment<NoteFilter>>[
-              ButtonSegment(value: NoteFilter.all, label: Text('All')),
-              ButtonSegment(value: NoteFilter.open, label: Text('Open')),
-              ButtonSegment(value: NoteFilter.done, label: Text('Done')),
-            ],
-            selected: <NoteFilter>{_filter},
-            onSelectionChanged: (Set<NoteFilter> s) => _setFilter(s.single),
-          ),
-        ),
-        Expanded(
-          child: StreamBuilder<List<Map<String, dynamic>>>(
-            stream: _notes,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return Center(child: Text('Error: ${snapshot.error}'));
-              }
-              final List<Map<String, dynamic>>? notes = snapshot.data;
-              if (notes == null) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (notes.isEmpty) {
-                return const Center(child: Text('No notes here yet.'));
-              }
-              return ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+        StreamBuilder<List<Map<String, dynamic>>>(
+          stream: _notes,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return _message(Text('Error: ${snapshot.error}'));
+            }
+            final List<Map<String, dynamic>>? all = snapshot.data;
+            if (all == null) {
+              return _message(const CircularProgressIndicator());
+            }
+            final List<Map<String, dynamic>> notes = <Map<String, dynamic>>[
+              for (final Map<String, dynamic> note in all)
+                if (!_deleted.contains(note['id'])) note,
+            ];
+            if (notes.isEmpty) {
+              return _message(const Text('No notes here yet.'));
+            }
+            return SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.builder(
                 itemCount: notes.length,
                 itemBuilder: (context, index) => _tile(notes[index]),
-              );
-            },
-          ),
+              ),
+            );
+          },
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-          child: Text(
-            kIsWeb
-                ? 'Stored in this browser.'
-                : 'Stored encrypted in the app support folder. '
-                      'The key lives in the Keychain or Keystore.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Text(
+              kIsWeb
+                  ? 'Stored in this browser.'
+                  : 'Stored encrypted in the app support folder. '
+                        'The key lives in the Keychain or Keystore.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -243,14 +262,23 @@ class _NotesPageState extends State<NotesPage> {
     );
   }
 
+  /// What to show in place of the notes when there are none.
+  Widget _message(Widget child) => SliverToBoxAdapter(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 64),
+      child: Center(child: child),
+    ),
+  );
+
   /// The title and how much is left, which a query keeps up to date.
   Widget _header(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.end,
+      spacing: 16,
       children: <Widget>[
-        Expanded(child: Text('Notes', style: theme.textTheme.headlineLarge)),
+        Text('Notes', style: theme.textTheme.headlineLarge),
         StreamBuilder<List<Map<String, dynamic>>>(
           stream: _pending,
           builder: (context, snapshot) => Text(
@@ -289,6 +317,11 @@ class _NotesPageState extends State<NotesPage> {
             value: done,
             onChanged: (_) => _toggle(note),
             controlAffinity: ListTileControlAffinity.leading,
+            secondary: IconButton(
+              tooltip: 'Delete note',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _delete(note),
+            ),
             title: Text(
               note['text'] as String,
               style: done
