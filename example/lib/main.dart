@@ -1,7 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_flutter/reaxdb_flutter.dart';
 
-/// Name of the example database, stored in the app support directory.
+/// Name of the example database.
 const String databaseName = 'notes';
 
 void main() {
@@ -15,8 +16,13 @@ class NotesApp extends StatelessWidget {
   final Future<ReaxDB> Function() openDatabase;
 
   // A notes list fits in memory and is read far more than it is written.
-  static Future<ReaxDB> _openEncrypted() =>
-      ReaxFlutter.open(databaseName, encrypted: true, keepInMemory: true);
+  // Saving and encrypting happen in an isolate of their own.
+  static Future<ReaxDB> _openEncrypted() => ReaxFlutter.open(
+    databaseName,
+    encrypted: true,
+    keepInMemory: true,
+    background: true,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +98,7 @@ class _NotesPageState extends State<NotesPage> {
       case NoteFilter.done:
         query.whereEquals('done', true);
     }
-    return db.watchQuery(query);
+    return query.watch();
   }
 
   void _setFilter(NoteFilter filter) {
@@ -211,8 +217,10 @@ class _NotesPageState extends State<NotesPage> {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: Text(
-            'Stored encrypted in the app support folder. '
-            'The key lives in the Keychain or Keystore.',
+            kIsWeb
+                ? 'Stored in this browser.'
+                : 'Stored encrypted in the app support folder. '
+                      'The key lives in the Keychain or Keystore.',
             textAlign: TextAlign.center,
           ),
         ),
