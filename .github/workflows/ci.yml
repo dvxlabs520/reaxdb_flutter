@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         # The current stable release and the one before it.
-        flutter: ['3.50.1', '3.47.9']
+        flutter: ['3.50.4', '3.47.9']
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +36,9 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Test in a browser
+        run: flutter test --platform chrome test/browser_test.dart
+
       - name: Analyze and test the example app
         working-directory: example
         run: |
@@ -43,13 +46,17 @@ jobs:
           flutter analyze --fatal-infos
           flutter test
 
+      - name: Build the example app for the web
+        working-directory: example
+        run: flutter build web --wasm
+
       - name: Check the package can be published
         run: flutter pub publish --dry-run
 
   # Catches breaking changes in reaxdb_dart before they are released, and
   # keeps this CI useful while a new reaxdb_dart version is not on pub.dev.
   against-reaxdb-main:
-    name: Flutter 3.50.1 / reaxdb_dart main
+    name: Flutter 3.50.4 / reaxdb_dart main
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +64,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.50.1'
+          flutter-version: '3.50.4'
           cache: true
 
       # Cloned next to this repository, as in local development, so it is
@@ -76,6 +83,9 @@ jobs:
 
       - name: Test
         run: flutter test
+
+      - name: Test in a browser
+        run: flutter test --platform chrome test/browser_test.dart
 
       - name: Test the example app
         working-directory: example

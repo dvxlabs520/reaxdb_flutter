@@ -33,6 +33,7 @@ void main() {
       databaseName,
       encrypted: true,
       keepInMemory: true,
+      background: true,
     );
 
     await tester.pumpWidget(NotesApp(key: UniqueKey(), openDatabase: open));

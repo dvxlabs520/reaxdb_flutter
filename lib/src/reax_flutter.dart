@@ -1,19 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
+
+import 'location.dart';
 
 /// Opens ReaxDB databases in the right place for a Flutter app.
 ///
 /// Databases live in `<application support>/reaxdb/<name>`. On iOS that
 /// directory is not visible to the user in the Files app and is included in
-/// device backups; on Android it is the app's private `files` directory.
+/// device backups; on Android it is the app's private `files` directory. In
+/// a browser they are IndexedDB databases called `reaxdb/<name>`.
 abstract final class ReaxFlutter {
   /// Name of the folder, inside the application support directory, that
   /// holds every database opened through this class.
@@ -60,6 +60,11 @@ abstract final class ReaxFlutter {
   /// still saved to disk first. Opening loads everything, so use it for data
   /// that fits comfortably in memory.
   ///
+  /// With [background] the database runs in an isolate of its own, so saving,
+  /// compacting, encrypting and big queries never make the interface skip a
+  /// frame. The API stays the same. Browsers have no isolates: there it
+  /// changes nothing.
+  ///
   /// If a [rotateKey] was interrupted (the app was killed, or saving the
   /// key failed), the new key is still in secure storage under a second
   /// entry. When the database does not open with the main key, this tries
@@ -68,6 +73,9 @@ abstract final class ReaxFlutter {
   /// Pass [secureStorage] to change how the key is stored (for example to
   /// use a Keychain access group). Use the same storage options every time,
   /// or the key will not be found.
+  ///
+  /// In a browser the database is open in one tab at a time: a second one
+  /// gets a [DatabaseLockedException].
   ///
   /// Every other parameter is passed to [ReaxDB.open] unchanged and has the
   /// same default.
@@ -82,6 +90,7 @@ abstract final class ReaxFlutter {
     Duration? cacheDefaultTtl,
     int changeStreamBufferSize = 10000,
     bool keepInMemory = false,
+    bool background = false,
     LogLevel logLevel = LogLevel.warning,
     List<LogOutput>? logOutputs,
     String? loggerName,
@@ -101,6 +110,7 @@ abstract final class ReaxFlutter {
       cacheDefaultTtl: cacheDefaultTtl,
       changeStreamBufferSize: changeStreamBufferSize,
       keepInMemory: keepInMemory,
+      background: background,
       logLevel: logLevel,
       logOutputs: logOutputs,
       loggerName: loggerName,
@@ -150,7 +160,7 @@ abstract final class ReaxFlutter {
     if (db.isClosed) {
       throw ArgumentError.value(db, 'db', 'The database is closed');
     }
-    if (db.path != p.canonicalize(path)) {
+    if (db.path != canonicalPath(path)) {
       throw ArgumentError.value(
         db,
         'db',
@@ -193,15 +203,15 @@ abstract final class ReaxFlutter {
     });
   }
 
-  /// The absolute path of the database called [name].
+  /// The absolute path of the database called [name], or its name in
+  /// IndexedDB in a browser.
   ///
   /// Useful for backups or for opening the same database with
   /// [ReaxDB.open] directly. Throws an [ArgumentError] if [name] is not a
   /// valid database name (see [open]).
   static Future<String> pathFor(String name) async {
     _checkName(name);
-    final Directory support = await getApplicationSupportDirectory();
-    return p.join(support.path, directoryName, name);
+    return locate(directoryName, name);
   }
 
   /// The secure storage entry that holds the key of the database [name].
@@ -217,17 +227,15 @@ abstract final class ReaxFlutter {
   /// key, including the new key of an interrupted [rotateKey].
   ///
   /// Close the database first: deleting the files of an open database
-  /// leaves that instance writing to files that no longer exist. Does
-  /// nothing for a database that does not exist.
+  /// leaves that instance writing to files that no longer exist, and a
+  /// browser throws a [DatabaseLockedException]. Does nothing for a database that does not exist.
   static Future<void> deleteDatabase(
     String name, {
     FlutterSecureStorage secureStorage = defaultSecureStorage,
   }) async {
-    final Directory directory = Directory(await pathFor(name));
+    final String path = await pathFor(name);
     await _locked(name, () async {
-      if (await directory.exists()) {
-        await directory.delete(recursive: true);
-      }
+      await deleteData(path);
       await secureStorage.delete(key: keyNameFor(name));
       await secureStorage.delete(key: _nextKeyNameFor(name));
     });
@@ -248,7 +256,7 @@ abstract final class ReaxFlutter {
     final Future<void> previous = _locks[name] ?? Future<void>.value();
     final Completer<void> done = Completer<void>();
     _locks[name] = done.future;
-    return previous.then((_) => action()).whenComplete(() {
+    return previous.then((_) => exclusively(name, action)).whenComplete(() {
       done.complete();
       if (identical(_locks[name], done.future)) _locks.remove(name);
     });
@@ -342,9 +350,9 @@ abstract final class ReaxFlutter {
     String path,
     FlutterSecureStorage storage,
   ) async {
-    if (await _hasFiles(path)) {
+    if (await hasData(path)) {
       throw EncryptionException(
-        'The database "$name" already has files at $path, but its '
+        'The database "$name" already has data at $path, but its '
         'encryption key "$entry" is not in secure storage. The key may have '
         'been deleted, or the database may have been created without '
         'encryption. A new key cannot read the existing data. Restore the '
@@ -396,11 +404,5 @@ abstract final class ReaxFlutter {
       );
     }
     return key;
-  }
-
-  static Future<bool> _hasFiles(String path) async {
-    final Directory directory = Directory(path);
-    if (!await directory.exists()) return false;
-    return !(await directory.list().isEmpty);
   }
 }

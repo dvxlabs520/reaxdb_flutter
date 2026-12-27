@@ -6,17 +6,16 @@ embedded NoSQL database written in pure Dart. The database itself is the
 
 This package does three things:
 
-- **Puts the database in the right folder.** `ReaxFlutter.open('notes')`
-  stores it in the app support directory. You never pass a path, so you
-  never pass a relative one by mistake (relative paths fail on iOS and
-  Android).
+- **Puts the database in the right place.** `ReaxFlutter.open('notes')`
+  stores it in the app support directory, or in IndexedDB on the web. You
+  never pass a path, so you never pass a relative one by mistake (relative
+  paths fail on iOS and Android).
 - **Keeps the encryption key safe.** With `encrypted: true`, a random
   256-bit key is created on the first launch and saved in the Keychain
   (iOS, macOS) or the Keystore (Android). Later launches read it back, and
   `ReaxFlutter.rotateKey` replaces it without ever locking the app out.
-- **Turns a query into a stream.** `db.watchQuery(query)` runs the query
-  again when its collection changes, so a `StreamBuilder` always shows
-  current data.
+- **Keeps the interface smooth.** With `background: true` the database runs
+  in its own isolate, so saving and encrypting never cost you a frame.
 
 Coming from Hive or SharedPreferences? Add
 [`reaxdb_migrate`](https://pub.dev/packages/reaxdb_migrate) and copy your
@@ -39,9 +38,8 @@ This package exports all of `reaxdb_dart`, so one import is enough:
 import 'package:reaxdb_flutter/reaxdb_flutter.dart';
 ```
 
-It supports Android, iOS, macOS, Windows and Linux. It does not support the
-web, because ReaxDB writes files with `dart:io`. It needs Flutter 3.44 or
-newer.
+It supports Android, iOS, macOS, Windows, Linux and the web (JavaScript and
+WebAssembly). It needs Flutter 3.44 or newer.
 
 ## Open a database
 
@@ -191,7 +189,40 @@ Reads and queries then never touch the disk. Writes are still saved to disk
 first, so nothing is lost if the app is killed. Opening takes longer,
 because it loads everything.
 
+## Keep the interface smooth
+
+```dart
+final db = await ReaxFlutter.open('notes', background: true);
+```
+
+The database then runs in its own isolate: writing files, compacting,
+encrypting and running queries no longer happen on the thread that draws
+your app. Nothing else changes, every method works the same.
+
+Use it when you store a lot, or when you encrypt. It goes well with
+`keepInMemory: true`, where reads stay instant because the values are kept
+on your side. A browser has no isolates, so on the web it has no effect.
+
+## On the web
+
+The same code runs in a browser. The data is kept in IndexedDB, under the
+name `reaxdb/notes`. A few things are different there:
+
+- One tab at a time can have a database open. A second tab gets a
+  `DatabaseLockedException`.
+- Everything is loaded into memory when the database opens.
+- Serve the app over https (or from localhost). Browsers only offer locks
+  and secure storage on secure pages.
+- A browser has no Keychain. With `encrypted: true` the key is stored in the
+  same browser as the data, so it does not protect against someone who can
+  use that browser.
+- The browser may delete the data of a site when the disk is full, and the
+  user can clear it at any time.
+
 ## Watch a query
+
+`query.watch()` gives you the result now and again after every change that
+affects it:
 
 ```dart
 class NotesList extends StatefulWidget {
@@ -209,9 +240,10 @@ class _NotesListState extends State<NotesList> {
   @override
   void initState() {
     super.initState();
-    _notes = widget.db.watchQuery(
-      widget.db.query('notes').orderBy('createdAt', descending: true),
-    );
+    _notes = widget.db
+        .query('notes')
+        .orderBy('createdAt', descending: true)
+        .watch();
   }
 
   @override
@@ -236,17 +268,19 @@ example `await db.put('notes:1', {'text': 'Buy milk'})`.
 How the stream behaves:
 
 - It emits the current result as soon as you listen.
-- After a change to the collection it waits 50 ms, then runs the query
-  once for all the changes made in that time. A burst of 100 writes costs
-  one query, not 100. Change the wait with `debounce:`.
-- It skips a result that is equal to the previous one, so writes that do
-  not affect the result do not rebuild your widget. Pass `distinct: false`
-  to get every result.
+- It runs the query again only after a change that can affect the result. A
+  burst of writes costs a few queries, not one per write.
+- Documents that expire leave the result on time.
 - A query error arrives as a stream error, and the stream keeps going.
-- It closes when the database is closed.
+- It closes when the database is closed, and `rotateKey` closes it: watch
+  the query again on the database it returns.
 
-Create the stream once, in `initState`, and not in `build`. Each call to
-`watchQuery` starts a new subscription and runs the query again.
+Create the stream once, in `initState`, and not in `build`. Each new stream
+runs the query again.
+
+`db.watchQuery(query)`, from earlier versions, still works. It waits 50 ms
+after a change (set it with `debounce:`) and skips a result equal to the
+previous one (unless you pass `distinct: false`).
 
 ## Example
 
