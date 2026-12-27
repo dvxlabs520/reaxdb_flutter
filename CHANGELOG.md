@@ -5,7 +5,7 @@
   interface.
 - Runs on the web, in JavaScript and WebAssembly. Data is kept in IndexedDB,
   one tab at a time, and tabs take turns to create the encryption key.
-- Needs `reaxdb_dart` 2.8.0, which also brings `query.watch()`, `whereAny`
+- Needs `reaxdb_dart` 2.8.1, which also brings `query.watch()`, `whereAny`
   and unique indexes, and makes large queries several times faster.
 - `WebOptions` of `flutter_secure_storage` is exported too.
 
