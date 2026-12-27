@@ -5,6 +5,12 @@ homepage: https://github.com/dvxlabs520/reaxdb_flutter
 repository: https://github.com/dvxlabs520/reaxdb_flutter
 issue_tracker: https://github.com/dvxlabs520/reaxdb_flutter/issues
 
+screenshots:
+  - description: The example, a notes app over an encrypted database.
+    path: doc/screenshots/notes_light.png
+  - description: The same app in dark mode.
+    path: doc/screenshots/notes_dark.png
+
 topics:
   - database
   - nosql
