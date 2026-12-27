@@ -9,6 +9,17 @@
   and unique indexes, and makes large queries several times faster.
 - `WebOptions` of `flutter_secure_storage` is exported too.
 
+Fixed:
+
+- A second `rotateKey`, after one that could not save the new key as the main
+  one, could overwrite the only copy of the key in use if it failed too. The
+  data could then not be read any more. The key in use is saved first now.
+- `deleteDatabase` also deletes the copy of the database that a crash during a
+  restore or a key change left next to it. The next `open` brought it back.
+- In that same state, `open(encrypted: true)` with a missing key refuses
+  instead of saving a new one.
+- `logOutputs` work after `open` finishes an interrupted rotation.
+
 ## 0.3.0
 
 - `ReaxFlutter.rotateKey(name, db)` replaces the AES-256 key of an
