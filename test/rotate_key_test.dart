@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:reaxdb_dart/reaxdb_dart_io.dart';
 import 'package:reaxdb_flutter/reaxdb_flutter.dart';
 
 import 'helpers.dart';
@@ -441,6 +442,170 @@ void main() {
 
       await expectReadable();
       expect(await stored(nextEntry), isNull);
+    });
+  });
+
+  group('a rotation after one that did not finish', () {
+    // The database uses the new key, which is only in the second entry.
+    Future<ReaxDB> openWithPendingKey(FlutterSecureStorage storage) async {
+      final String oldKey = await createVault();
+      await reencryptOnDisk(newKey(7));
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        mainEntry: oldKey,
+        nextEntry: newKey(7),
+      });
+      final ReaxDB db = await ReaxFlutter.open(
+        'vault',
+        encrypted: true,
+        secureStorage: storage,
+      );
+      expect(await stored(nextEntry), newKey(7));
+      return db;
+    }
+
+    test('never loses the key in use if it fails too', () async {
+      final FaultyStorage faulty = FaultyStorage(failWrite: mainEntry);
+      final ReaxDB db = await openWithPendingKey(faulty);
+      await expectLater(
+        ReaxFlutter.rotateKey('vault', db, secureStorage: faulty),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(await stored(nextEntry), newKey(7));
+      await expectReadable();
+    });
+
+    test('saves the key in use before replacing the copy', () async {
+      final ReaxDB db = await openWithPendingKey(
+        FaultyStorage(failWrite: mainEntry),
+      );
+      await expectLater(
+        ReaxFlutter.rotateKey(
+          'vault',
+          db,
+          secureStorage: FaultyStorage(wrongReadBack: nextEntry),
+        ),
+        throwsA(isA<EncryptionException>()),
+      );
+      expect(await stored(mainEntry), newKey(7));
+      await expectReadable();
+    });
+
+    test('works when secure storage does', () async {
+      final ReaxDB db = await openWithPendingKey(
+        FaultyStorage(failWrite: mainEntry),
+      );
+      final ReaxDB rotated = await ReaxFlutter.rotateKey('vault', db);
+      await rotated.close();
+      expect(await stored(mainEntry), isNot(newKey(7)));
+      expect(await stored(nextEntry), isNull);
+      await expectReadable();
+    });
+
+    test('of a database opened some other way, asks to open it', () async {
+      final ReaxDB opened = await openWithPendingKey(
+        FaultyStorage(failWrite: mainEntry),
+      );
+      await opened.close();
+      final ReaxDB db = await ReaxDB.open(
+        path: await ReaxFlutter.pathFor('vault'),
+        encryption: EncryptionConfig.aes256(key: base64Decode(newKey(7))),
+      );
+      await expectLater(
+        ReaxFlutter.rotateKey('vault', db),
+        throwsA(
+          isA<EncryptionException>().having(
+            (EncryptionException e) => e.message,
+            'message',
+            contains('interrupted'),
+          ),
+        ),
+      );
+      expect(await stored(nextEntry), newKey(7));
+      await expectReadable();
+    });
+
+    test('two calls at once: the second one changes nothing', () async {
+      await createVault();
+      final ReaxDB db = await ReaxFlutter.open('vault', encrypted: true);
+      final FaultyStorage faulty = FaultyStorage(failWrite: mainEntry);
+      final List<Object> results = await Future.wait(<Future<Object>>[
+        for (int i = 0; i < 2; i++)
+          ReaxFlutter.rotateKey(
+            'vault',
+            db,
+            secureStorage: faulty,
+          ).then<Object>((ReaxDB db) => db, onError: (Object error) => error),
+      ]);
+      expect(results, <Matcher>[
+        isA<PlatformException>(),
+        isA<ArgumentError>(),
+      ]);
+      await expectReadable();
+    });
+  });
+
+  for (final bool background in <bool>[false, true]) {
+    test('log outputs work after an interrupted rotation, '
+        'background: $background', () async {
+      final String oldKey = await createVault();
+      await reencryptOnDisk(newKey(7));
+      FlutterSecureStorage.setMockInitialValues(<String, String>{
+        mainEntry: oldKey,
+        nextEntry: newKey(7),
+      });
+      final File log = File(p.join(root.path, 'app.log'));
+      final ReaxDB db = await ReaxFlutter.open(
+        'vault',
+        encrypted: true,
+        background: background,
+        logLevel: LogLevel.info,
+        logOutputs: <LogOutput>[FileLogOutput(log.path)],
+      );
+      await db.logger.info('a record');
+      await db.close();
+      expect(await log.readAsString(), contains('a record'));
+    });
+  }
+
+  // What a crash leaves between the two renames of a restore or a rekey.
+  group('with the database moved aside by a crash', () {
+    Future<void> moveAside() async {
+      final String path = await ReaxFlutter.pathFor('vault');
+      final int now = DateTime.now().microsecondsSinceEpoch;
+      await Directory(path).rename('$path.replaced-$now');
+    }
+
+    test('deleteDatabase deletes it too', () async {
+      await createVault();
+      await moveAside();
+      await ReaxFlutter.deleteDatabase('vault');
+      final ReaxDB db = await ReaxFlutter.open('vault', encrypted: true);
+      expect(await db.exists('note:1'), isFalse);
+      await db.close();
+    });
+
+    test('deleteDatabase keeps other databases', () async {
+      final ReaxDB other = await ReaxFlutter.open('vault.replaced-2');
+      await other.put('k', 1);
+      await other.close();
+      await createVault();
+      await ReaxFlutter.deleteDatabase('vault');
+      final ReaxDB again = await ReaxFlutter.open('vault.replaced-2');
+      expect(await again.get<int>('k'), 1);
+      await again.close();
+    });
+
+    test('a missing key is not replaced', () async {
+      final String key = await createVault();
+      await moveAside();
+      await storage.delete(key: mainEntry);
+      await expectLater(
+        ReaxFlutter.open('vault', encrypted: true),
+        throwsA(isA<EncryptionException>()),
+      );
+      expect(await stored(mainEntry), isNull);
+      await storage.write(key: mainEntry, value: key);
+      await expectReadable();
     });
   });
 

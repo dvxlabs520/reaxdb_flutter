@@ -37,6 +37,10 @@ abstract final class ReaxFlutter {
   // keys, and an open never reads the key in the middle of a rotation.
   static final Map<String, Future<void>> _locks = <String, Future<void>>{};
 
+  // The key each encrypted database was opened with, as secure storage holds
+  // it. After an interrupted rotation the main entry may hold another one.
+  static final Expando<String> _openedWith = Expando<String>();
+
   static final RegExp _validName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$');
 
   /// Opens (or creates) the database called [name].
@@ -100,7 +104,10 @@ abstract final class ReaxFlutter {
     FutureOr<void> Function(int from, int to, ReaxDB db)? onUpgrade,
   }) async {
     final String path = await pathFor(name);
-    Future<ReaxDB> openWith(EncryptionConfig encryption) => ReaxDB.open(
+    Future<ReaxDB> openWith(
+      EncryptionConfig encryption, {
+      bool withLogs = true,
+    }) => ReaxDB.open(
       path: path,
       encryption: encryption,
       syncMode: syncMode,
@@ -112,7 +119,7 @@ abstract final class ReaxFlutter {
       keepInMemory: keepInMemory,
       background: background,
       logLevel: logLevel,
-      logOutputs: logOutputs,
+      logOutputs: withLogs ? logOutputs : const <LogOutput>[],
       loggerName: loggerName,
       defaultIsolationLevel: defaultIsolationLevel,
       lockTimeout: lockTimeout,
@@ -145,7 +152,8 @@ abstract final class ReaxFlutter {
   /// 3. The new key replaces the old one in the main entry, and the second
   ///    entry is deleted.
   ///
-  /// After a crash at any step, [open] finds the key that works.
+  /// After a crash at any step, [open] finds the key that works. If the last
+  /// step of an earlier rotation is still pending, it is done first.
   ///
   /// Throws an [ArgumentError], without touching [db], if [db] is closed,
   /// is not the database [name], or is not encrypted with AES-256. If
@@ -179,18 +187,41 @@ abstract final class ReaxFlutter {
     final String entry = keyNameFor(name);
     final String nextEntry = _nextKeyNameFor(name);
     return _locked(name, () async {
+      // Another rotation may have closed it while this one waited.
+      if (db.isClosed) {
+        throw ArgumentError.value(db, 'db', 'The database is closed');
+      }
       ReaxDB current = db;
       try {
-        if (await secureStorage.read(key: entry) == null) {
+        final String? stored = await secureStorage.read(key: entry);
+        if (stored == null) {
           throw EncryptionException(
             'The encryption key "$entry" of "$name" is not in this secure '
             'storage. Pass the secureStorage the database was opened with.',
           );
         }
+        // The second entry is about to be overwritten. After an earlier
+        // rotation that could not finish, it holds the only copy of the key
+        // in use: the main entry has to have it first.
+        final String? inUse = _openedWith[db];
+        if (inUse != null) {
+          if (stored != inUse) {
+            await _writeVerified(secureStorage, entry, inUse, name);
+          }
+        } else {
+          final String? next = await secureStorage.read(key: nextEntry);
+          if (next != null && next != stored) {
+            throw EncryptionException(
+              'An earlier rotateKey of "$name" was interrupted. Open the '
+              'database with ReaxFlutter.open before rotating its key again.',
+            );
+          }
+        }
         final Uint8List key = _generateKey();
         final String encoded = base64Encode(key);
         await _writeVerified(secureStorage, nextEntry, encoded, name);
         current = await db.rekey(EncryptionConfig.aes256(key: key));
+        _openedWith[current] = encoded;
         await _writeVerified(secureStorage, entry, encoded, name);
         // The main entry already holds the new key, so a leftover second
         // entry is harmless: the next open deletes it.
@@ -228,7 +259,8 @@ abstract final class ReaxFlutter {
   ///
   /// Close the database first: deleting the files of an open database
   /// leaves that instance writing to files that no longer exist, and a
-  /// browser throws a [DatabaseLockedException]. Does nothing for a database that does not exist.
+  /// browser throws a [DatabaseLockedException]. Does nothing for a database
+  /// that does not exist.
   static Future<void> deleteDatabase(
     String name, {
     FlutterSecureStorage secureStorage = defaultSecureStorage,
@@ -266,8 +298,18 @@ abstract final class ReaxFlutter {
     String name,
     String path,
     FlutterSecureStorage storage,
-    Future<ReaxDB> Function(EncryptionConfig encryption) openWith,
+    Future<ReaxDB> Function(EncryptionConfig encryption, {bool withLogs})
+    openWith,
   ) async {
+    Future<ReaxDB> openWithKey(String encoded, {bool withLogs = true}) async {
+      final ReaxDB db = await openWith(
+        EncryptionConfig.aes256(key: _decodeKey(name, encoded)),
+        withLogs: withLogs,
+      );
+      _openedWith[db] = encoded;
+      return db;
+    }
+
     final String entry = keyNameFor(name);
     final String nextEntry = _nextKeyNameFor(name);
     final String? stored = await storage.read(key: entry);
@@ -277,42 +319,38 @@ abstract final class ReaxFlutter {
       if (next != null) {
         // Not left by rotateKey, which never removes the main key, but the
         // second entry is still the only key there is.
-        final ReaxDB db = await openWith(
-          EncryptionConfig.aes256(key: _decodeKey(name, next)),
-        );
+        final ReaxDB db = await openWithKey(next);
         await _promote(storage, entry, nextEntry, next, name);
         return db;
       }
-      return openWith(
-        EncryptionConfig.aes256(
-          key: await _createKey(name, entry, path, storage),
-        ),
-      );
+      return openWithKey(await _createKey(name, entry, path, storage));
     }
 
-    final ReaxDB db;
+    if (next == null) return openWithKey(stored);
+
+    // A rotateKey was interrupted, so the main key may not be the one in use.
+    // Trying it closes the log outputs if it is not, so the caller's are kept
+    // out of the attempt.
     try {
-      db = await openWith(
-        EncryptionConfig.aes256(key: _decodeKey(name, stored)),
-      );
+      await (await openWithKey(stored, withLogs: false)).close();
     } on EncryptionException catch (error, stack) {
-      if (next == null) rethrow;
-      // A rotateKey was interrupted after the database was encrypted again
-      // with the new key, but before that key replaced the old one.
+      // The database was encrypted again with the new key, but that key did
+      // not replace the old one.
       final ReaxDB rotated;
       try {
-        rotated = await openWith(
-          EncryptionConfig.aes256(key: _decodeKey(name, next)),
-        );
+        rotated = await openWithKey(next);
       } on ReaxDbException {
         Error.throwWithStackTrace(error, stack);
       }
       await _promote(storage, entry, nextEntry, next, name);
       return rotated;
+    } on Object {
+      // Not about the key: opening it below reports it.
     }
+    final ReaxDB db = await openWithKey(stored);
     // The main key opened the database, so a rotation never got as far as
     // encrypting it again, or it finished: the second entry is not needed.
-    if (next != null) await _deleteQuietly(storage, nextEntry);
+    await _deleteQuietly(storage, nextEntry);
     return db;
   }
 
@@ -344,7 +382,7 @@ abstract final class ReaxFlutter {
     }
   }
 
-  static Future<Uint8List> _createKey(
+  static Future<String> _createKey(
     String name,
     String entry,
     String path,
@@ -360,9 +398,9 @@ abstract final class ReaxFlutter {
         'way, or call ReaxFlutter.deleteDatabase("$name") to start over.',
       );
     }
-    final Uint8List key = _generateKey();
+    final String key = base64Encode(_generateKey());
     // Never create the database with a key the platform did not keep.
-    await _writeVerified(storage, entry, base64Encode(key), name);
+    await _writeVerified(storage, entry, key, name);
     return key;
   }
 
