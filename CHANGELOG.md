@@ -1,3 +1,9 @@
+## 0.4.1
+
+- Needs `reaxdb_dart` 2.8.2, which pub.dev counts as ready for WebAssembly and
+  opens a database with a passphrase about ten times faster.
+- A shorter package description.
+
 ## 0.4.0
 
 - `ReaxFlutter.open(name, background: true)` runs the database in its own

@@ -1,6 +1,6 @@
 name: reaxdb_flutter
-description: "Flutter companion for ReaxDB. Opens databases in the right place, web included, keeps the encryption key in the Keychain or Keystore, and turns queries into streams for StreamBuilder."
-version: 0.4.0
+description: "Flutter companion for ReaxDB: opens databases in the right place, keeps the encryption key in the Keychain or Keystore, and turns queries into streams for your widgets."
+version: 0.4.1
 homepage: https://github.com/dvxlabs520/reaxdb_flutter
 repository: https://github.com/dvxlabs520/reaxdb_flutter
 issue_tracker: https://github.com/dvxlabs520/reaxdb_flutter/issues
@@ -37,7 +37,7 @@ dependencies:
   flutter_secure_storage: ^11.0.0
   path: ^1.9.0
   path_provider: ^2.1.5
-  reaxdb_dart: ^2.8.1
+  reaxdb_dart: ^2.8.2
 
 dev_dependencies:
   flutter_test:
